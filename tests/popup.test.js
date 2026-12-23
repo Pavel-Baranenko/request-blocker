@@ -17,7 +17,7 @@ function createElement(extra = {}) {
   };
 }
 
-function createHarness() {
+function createHarness({ legacyBackground = false } = {}) {
   const elements = new Map();
   const element = key => {
     if (!elements.has(key)) elements.set(key, createElement());
@@ -42,7 +42,12 @@ function createHarness() {
     sendMessage(message, callback) {
       if (message.type === 'saveRule') {
         state.saves++;
-        state.rules = [message.rule];
+        if (legacyBackground) {
+          const { action, status, delay, ...rest } = message.rule;
+          state.rules = [{ ...rest, replaceResponse: false }];
+        } else {
+          state.rules = [message.rule];
+        }
       }
       callback({ rules: state.rules });
     }
@@ -136,4 +141,16 @@ test('network error and timeout rules show only the relevant fields', async () =
   submit();
   await settle();
   assert.equal(state.rules[0].action, 'block');
+});
+
+test('reports an outdated background script that drops the rule action', async () => {
+  const { element, submit } = createHarness({ legacyBackground: true });
+  await settle();
+  element('add-rule').listeners.click();
+  element('rule-name').value = 'New';
+  element('rule-url').value = 'https://example.com/api';
+  submit();
+  await settle();
+  assert.match(element('popup-error').textContent, /устарел/);
+  assert.equal(element('popup-error').hidden, false);
 });

@@ -135,6 +135,9 @@
           reject(new Error(response.error));
         } else if (!Array.isArray(response?.rules)) {
           reject(new Error('Фоновый скрипт не вернул список правил. Перезагрузите расширение в chrome://extensions.'));
+        } else if (response.rules.some(rule => typeof rule?.action !== 'string')) {
+          // Старый service worker не знает поля action и сохраняет любое правило как блокировку.
+          reject(new Error('Фоновый скрипт устарел. Перезагрузите расширение в chrome://extensions.'));
         } else {
           resolve(response.rules);
         }
