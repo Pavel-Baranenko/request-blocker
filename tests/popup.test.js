@@ -5,40 +5,46 @@ const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 
-test('the editor shows, validates, saves and restores the JSON field', async () => {
+function createElement(extra = {}) {
+  return {
+    hidden: false, value: '', checked: false, required: false, validationMessage: '', dataset: {},
+    textContent: '', listeners: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener(type, callback) { this.listeners[type] = callback; },
+    setCustomValidity(message) { this.validationMessage = message; },
+    setAttribute() {}, focus() {}, replaceChildren() {}, append() {}, scrollIntoView() {},
+    contains: () => false,
+    ...extra
+  };
+}
+
+function createHarness() {
   const elements = new Map();
-  function element(key) {
-    if (!elements.has(key)) elements.set(key, {
-      hidden: false, value: '', checked: false, required: false, validationMessage: '', dataset: {},
-      listeners: {}, classList: { remove() {}, toggle() {} },
-      addEventListener(type, callback) { this.listeners[type] = callback; },
-      setCustomValidity(message) { this.validationMessage = message; },
-      setAttribute() {}, focus() {}, replaceChildren() {}, append() {}
-    });
+  const element = key => {
+    if (!elements.has(key)) elements.set(key, createElement());
     return elements.get(key);
-  }
+  };
   const editor = element('.rule__editor');
-  const list = element('.rules');
-  const root = element('ruleMethodDropdown');
-  const controls = ['add-rule', 'delete-rule', 'cancel-edit', 'rule-name', 'rule-url',
-    'rule-status', 'rule-replace-response', 'rule-response'].map(element);
-  root.querySelector = element;
-  root.querySelectorAll = () => [];
+  const actionOptions = ['block', 'mock', 'network-error', 'timeout']
+    .map(value => createElement({ dataset: { value }, textContent: value }));
+  for (const [id, options] of [['ruleMethodDropdown', []], ['ruleActionDropdown', actionOptions]]) {
+    const root = element(id);
+    root.querySelector = selector => element(`${id} ${selector}`);
+    root.querySelectorAll = () => options;
+  }
+  const controls = ['add-rule', 'delete-rule', 'cancel-edit', 'rule-name', 'rule-url', 'rule-status',
+    'rule-code', 'rule-delay', 'rule-response'].map(element);
   editor.reportValidity = () => controls.every(control => !control.validationMessage && (!control.required || control.value));
   element('rule-template').content = {
-    firstElementChild: {
-      cloneNode: () => ({ dataset: {}, querySelector: element })
-    }
+    firstElementChild: { cloneNode: () => ({ dataset: {}, querySelector: element }) }
   };
-  let savedRules = [];
-  let saves = 0;
+  const state = { rules: [], saves: 0 };
   const chrome = { runtime: {
     sendMessage(message, callback) {
       if (message.type === 'saveRule') {
-        saves++;
-        savedRules = [message.rule];
+        state.saves++;
+        state.rules = [message.rule];
       }
-      callback({ rules: savedRules });
+      callback({ rules: state.rules });
     }
   } };
   const document = {
@@ -47,44 +53,87 @@ test('the editor shows, validates, saves and restores the JSON field', async () 
   };
   const source = fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8');
   vm.runInNewContext(source, { document, chrome, URL, crypto });
-  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const chooseAction = value => actionOptions.find(option => option.dataset.value === value).listeners.click();
   const submit = () => editor.listeners.submit({ preventDefault() {} });
+  const editFirst = () => element('.rules').listeners.click({ target: {
+    closest: () => ({ dataset: { action: 'edit' }, closest: () => ({ dataset: { id: state.rules[0].id } }) })
+  } });
+  return { element, state, chooseAction, submit, editFirst };
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('mock rules validate and save status, delay and JSON, and restore them in the editor', async () => {
+  const { element, state, chooseAction, submit, editFirst } = createHarness();
   await settle();
   element('add-rule').listeners.click();
-  assert.equal(list.hidden, true);
-  assert.equal(editor.hidden, false);
-  assert.equal(element('response-editor').hidden, true);
-  const toggle = element('rule-replace-response');
-  const response = element('rule-response');
-  toggle.checked = true;
-  toggle.listeners.change();
-  assert.equal(element('response-editor').hidden, false);
-  assert.equal(response.required, true);
+  assert.equal(element('.rules').hidden, true);
+  assert.equal(element('.rule__editor').hidden, false);
+  for (const id of ['code-box', 'delay-box', 'response-editor']) assert.equal(element(id).hidden, true);
+  assert.match(element('action-hint').textContent, /ERR_BLOCKED_BY_CLIENT/);
+  chooseAction('mock');
+  for (const id of ['code-box', 'delay-box', 'response-editor']) assert.equal(element(id).hidden, false);
+  assert.equal(element('rule-response').required, true);
   element('rule-name').value = 'Mock API';
   element('rule-url').value = 'https://example.com/api';
-  response.value = '{broken}';
+  element('rule-response').value = '{broken}';
   submit();
-  assert.match(response.validationMessage, /JSON/);
-  assert.equal(saves, 0);
-  response.value = '{"success":true}';
-  response.listeners.input();
+  assert.match(element('rule-response').validationMessage, /JSON/);
+  element('rule-response').value = '{"error":"down"}';
+  element('rule-code').value = '999';
+  submit();
+  assert.match(element('rule-code').validationMessage, /200/);
+  element('rule-code').value = '503';
+  element('rule-delay').value = '-1';
+  submit();
+  assert.match(element('rule-delay').validationMessage, /0/);
+  assert.equal(state.saves, 0);
+  element('rule-delay').value = '300';
   submit();
   await settle();
-  assert.equal(savedRules[0].replaceResponse, true);
-  assert.equal(savedRules[0].responseBody, response.value);
-  assert.equal(editor.hidden, true);
-  list.listeners.click({ target: {
-    closest: () => ({ dataset: { action: 'edit' }, closest: () => ({ dataset: { id: savedRules[0].id } }) })
-  } });
-  assert.equal(toggle.checked, true);
+  assert.equal(state.saves, 1);
+  assert.deepEqual(
+    { action: state.rules[0].action, status: state.rules[0].status, delay: state.rules[0].delay },
+    { action: 'mock', status: 503, delay: 300 }
+  );
+  assert.equal(state.rules[0].responseBody, '{"error":"down"}');
+  assert.equal(element('.rule__editor').hidden, true);
+  editFirst();
+  assert.equal(element('rule-code').value, '503');
+  assert.equal(element('rule-delay').value, '300');
+  assert.equal(element('rule-response').value, '{"error":"down"}');
   assert.equal(element('response-editor').hidden, false);
-  assert.equal(response.value, '{"success":true}');
-  toggle.checked = false;
-  toggle.listeners.change();
+});
+
+test('network error and timeout rules show only the relevant fields', async () => {
+  const { element, state, chooseAction, submit, editFirst } = createHarness();
+  await settle();
+  element('add-rule').listeners.click();
+  element('rule-name').value = 'Offline';
+  element('rule-url').value = 'https://example.com/api';
+  chooseAction('network-error');
+  assert.equal(element('delay-box').hidden, false);
+  assert.equal(element('code-box').hidden, true);
   assert.equal(element('response-editor').hidden, true);
-  assert.equal(response.required, false);
+  assert.equal(element('rule-response').required, false);
+  element('rule-response').value = '{broken}';
+  element('rule-delay').value = '1500';
   submit();
   await settle();
-  assert.equal(savedRules[0].replaceResponse, false);
-  assert.equal(savedRules[0].responseBody, '{"success":true}');
+  assert.equal(state.rules[0].action, 'network-error');
+  assert.equal(state.rules[0].delay, 1500);
+  editFirst();
+  chooseAction('timeout');
+  assert.equal(element('delay-box').hidden, true);
+  assert.match(element('action-hint').textContent, /timeout/);
+  element('rule-delay').value = 'garbage';
+  submit();
+  await settle();
+  assert.equal(state.rules[0].action, 'timeout');
+  assert.equal(state.rules[0].delay, 0);
+  editFirst();
+  chooseAction('block');
+  submit();
+  await settle();
+  assert.equal(state.rules[0].action, 'block');
 });

@@ -152,21 +152,58 @@ test('serializes concurrent changes without losing another rule', async () => {
 test('persists JSON replacement without installing a blocking filter', async () => {
   const harness = createHarness();
   await harness.flush();
-  const mock = { ...example, replaceResponse: true, responseBody: '{"success":true}' };
+  const mock = { ...example, action: 'mock', status: 503, delay: 250, responseBody: '{"success":false}' };
   assert.ok(!(await harness.send({ type: 'saveRule', rule: mock })).error);
-  assert.equal(harness.state.rules[0].responseBody, mock.responseBody);
-  assert.equal(harness.state.rules[0].replaceResponse, true);
+  assert.deepEqual({ ...harness.state.rules[0] }, { ...mock });
   assert.equal(harness.state.session.length, 0);
   const invalid = await harness.send({ type: 'saveRule', rule: { ...mock, responseBody: '{invalid}' } });
   assert.match(invalid.error, /valid JSON/);
   assert.equal(harness.state.rules[0].responseBody, mock.responseBody);
-  await harness.send({ type: 'saveRule', rule: { ...mock, replaceResponse: false } });
+  await harness.send({ type: 'saveRule', rule: { ...mock, action: 'block' } });
   assert.equal(harness.state.session.length, 1);
   assert.equal(harness.state.rules[0].responseBody, mock.responseBody);
 });
 
+test('network error and timeout rules skip blocking filters and JSON validation', async () => {
+  const harness = createHarness();
+  await harness.flush();
+  for (const action of ['network-error', 'timeout']) {
+    const rule = { ...example, action, delay: 100, responseBody: '{invalid}' };
+    assert.ok(!(await harness.send({ type: 'saveRule', rule })).error);
+    assert.equal(harness.state.rules[0].action, action);
+    assert.equal(harness.state.session.length, 0);
+  }
+});
+
+test('rejects unknown actions, statuses and delays', async () => {
+  const harness = createHarness();
+  await harness.flush();
+  for (const change of [{ action: 'redirect' }, { action: 'mock', status: 199, responseBody: '{}' },
+    { action: 'mock', status: 600, responseBody: '{}' }, { action: 'mock', status: 200.5, responseBody: '{}' },
+    { action: 'network-error', delay: -1 }, { action: 'network-error', delay: 60001 },
+    { action: 'network-error', delay: '10' }]) {
+    assert.ok((await harness.send({ type: 'saveRule', rule: { ...example, ...change } })).error, JSON.stringify(change));
+  }
+  assert.equal(harness.state.rules.length, 0);
+});
+
+test('migrates legacy replaceResponse rules', async () => {
+  const legacyMock = { ...example, id: 'mock', replaceResponse: true, responseBody: '{"a":1}' };
+  const legacyBlock = { ...example, id: 'block', replaceResponse: false, responseBody: '' };
+  const harness = createHarness([legacyMock, legacyBlock]);
+  await harness.flush();
+  const { rules } = await harness.send({ type: 'getRules' });
+  assert.deepEqual(rules.map(rule => rule.action), ['mock', 'block']);
+  assert.ok(rules.every(rule => !('replaceResponse' in rule)));
+  assert.equal(harness.state.session.length, 1);
+  const page = await harness.send({ type: 'getPageRules' }, 7);
+  assert.deepEqual(page.rules.map(rule => ({ ...rule })), [{
+    url: example.url, method: example.method, action: 'mock', status: 200, delay: 0, responseBody: '{"a":1}'
+  }]);
+});
+
 test('only the active tab receives replacement rules, including on first page load', async () => {
-  const mock = { ...example, replaceResponse: true, responseBody: '{"success":true}' };
+  const mock = { ...example, action: 'network-error', status: 200, delay: 0, responseBody: '' };
   const harness = createHarness([mock]);
   await harness.flush();
   assert.equal((await harness.send({ type: 'getPageRules' }, 7)).rules.length, 1);

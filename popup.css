@@ -366,3 +366,26 @@ textarea.text-input {
 
 button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 button:disabled { opacity: .5; cursor: default; }
+
+/* ---------- Режим правила ---------- */
+
+.edit__hint {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.rule__badge {
+  flex: none;
+  padding: 1px 6px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.rule__badge--error { color: var(--red); border-color: var(--red); }
+
+input[type="number"].text-input { max-width: 100px; }

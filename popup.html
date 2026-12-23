@@ -29,6 +29,7 @@
                 <template id="rule-template">
                 <div class="rule">
                     <span class="rule__name"></span>
+                    <span class="rule__badge"></span>
                     <div class="rule__actions">
                         <button type="button" data-action="delete" title="Удалить правило" aria-label="Удалить правило">
                             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
@@ -92,11 +93,32 @@
                     <textarea id="rule-url" name="rule-url" class="text-input" required></textarea>
                 </div>
                 <div class="edit__box">
-                    <label for="rule-replace-response" class="edit__text">Подменять ответ</label>
-                    <label class="switch">
-                        <input type="checkbox" id="rule-replace-response" name="rule-replace-response" aria-label="Подменять ответ" aria-controls="response-editor">
-                        <span class="slider"></span>
-                    </label>
+                    <span class="edit__text">Действие</span>
+                    <div class="dropdown" id="ruleActionDropdown">
+                        <button type="button" class="dropdown__trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Действие">
+                            <span class="dropdown__value">Блокировать</span>
+                            <svg class="dropdown__arrow" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                                <path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5"
+                                    stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
+                        </button>
+
+                        <ul class="dropdown__menu" role="listbox" tabindex="-1">
+                            <li class="dropdown__option is-selected" role="option" data-value="block">Блокировать</li>
+                            <li class="dropdown__option" role="option" data-value="mock">Подменить ответ</li>
+                            <li class="dropdown__option" role="option" data-value="network-error">Сетевая ошибка</li>
+                            <li class="dropdown__option" role="option" data-value="timeout">Таймаут</li>
+                        </ul>
+                    </div>
+                </div>
+                <p class="edit__hint" id="action-hint"></p>
+                <div class="edit__box" id="code-box" hidden>
+                    <label for="rule-code" class="edit__text">Статус</label>
+                    <input type="number" id="rule-code" name="rule-code" class="text-input" min="200" max="599" step="1">
+                </div>
+                <div class="edit__box" id="delay-box" hidden>
+                    <label for="rule-delay" class="edit__text">Задержка, мс</label>
+                    <input type="number" id="rule-delay" name="rule-delay" class="text-input" min="0" max="60000" step="1">
                 </div>
                 <div class="edit__box edit__box--response" id="response-editor" hidden>
                     <label for="rule-response" class="edit__text">JSON</label>

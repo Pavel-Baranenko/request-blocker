@@ -155,3 +155,129 @@ test('XHR can be aborted and reused; unmatched requests use the native transport
   await Promise.resolve();
   assert.deepEqual(events, ['abort']);
 });
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function sendXhr(harness, configure = () => {}) {
+  const xhr = new harness.XHR();
+  const events = [];
+  for (const type of ['loadstart', 'load', 'error', 'timeout', 'abort', 'loadend']) {
+    xhr.addEventListener(type, () => events.push(type));
+  }
+  xhr.addEventListener('readystatechange', () => events.push(`state${xhr.readyState}`));
+  xhr.open('GET', '/api');
+  configure(xhr);
+  const done = new Promise(resolve => xhr.addEventListener('loadend', resolve, { once: true }));
+  xhr.send();
+  return { xhr, events, done };
+}
+
+test('fetch returns the configured HTTP status, and no body for null-body statuses', async () => {
+  const harness = createHarness([{ ...rule, status: 503, responseBody: '{"error":"down"}' }]);
+  const response = await harness.window.fetch(rule.url);
+  assert.equal(response.status, 503);
+  assert.equal(response.ok, false);
+  assert.equal(response.statusText, 'Service Unavailable');
+  assert.deepEqual(await response.json(), { error: 'down' });
+  harness.updateRules([{ ...rule, status: 204 }]);
+  const empty = await harness.window.fetch(rule.url);
+  assert.equal(empty.status, 204);
+  assert.equal(await empty.text(), '');
+  assert.equal(harness.calls.fetch.length, 0);
+});
+
+test('fetch simulates network errors after the configured delay', async () => {
+  const harness = createHarness([{ ...rule, action: 'network-error', delay: 40 }]);
+  const started = Date.now();
+  await assert.rejects(harness.window.fetch(rule.url), { name: 'TypeError', message: 'Failed to fetch' });
+  assert.ok(Date.now() - started >= 35);
+  const controller = new AbortController();
+  const canceled = harness.window.fetch(rule.url, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(canceled, { name: 'AbortError' });
+  assert.equal(harness.calls.fetch.length, 0);
+});
+
+test('fetch with a timeout rule waits until the page aborts it', async () => {
+  const harness = createHarness([{ ...rule, action: 'timeout' }]);
+  const controller = new AbortController();
+  let settled = false;
+  const pending = harness.window.fetch(rule.url, { signal: controller.signal }).finally(() => { settled = true; });
+  await sleep(30);
+  assert.equal(settled, false);
+  controller.abort(new DOMException('Timed out', 'TimeoutError'));
+  await assert.rejects(pending, { name: 'TimeoutError' });
+  assert.equal(harness.calls.fetch.length, 0);
+});
+
+test('a delayed fetch mock arrives late', async () => {
+  const harness = createHarness([{ ...rule, delay: 40 }]);
+  const started = Date.now();
+  assert.deepEqual(await (await harness.window.fetch(rule.url)).json(), { success: true });
+  assert.ok(Date.now() - started >= 35);
+});
+
+test('XHR mock uses the configured status after the delay', async () => {
+  const harness = createHarness([{ ...rule, status: 404, delay: 30, responseBody: '{"error":"missing"}' }]);
+  const { xhr, events, done } = sendXhr(harness);
+  await sleep(5);
+  assert.deepEqual(events, []);
+  await done;
+  assert.equal(xhr.status, 404);
+  assert.equal(xhr.statusText, 'Not Found');
+  assert.equal(xhr.responseText, '{"error":"missing"}');
+  assert.deepEqual(events, ['loadstart', 'state2', 'state3', 'state4', 'load', 'loadend']);
+});
+
+test('XHR network error fires error with status 0', async () => {
+  const harness = createHarness([{ ...rule, action: 'network-error' }]);
+  const { xhr, events, done } = sendXhr(harness, request => { request.responseType = 'json'; });
+  await done;
+  assert.deepEqual(events, ['loadstart', 'state4', 'error', 'loadend']);
+  assert.equal(xhr.readyState, 4);
+  assert.equal(xhr.status, 0);
+  assert.equal(xhr.statusText, '');
+  assert.equal(xhr.response, null);
+  assert.equal(xhr.getResponseHeader('Content-Type'), null);
+  assert.equal(xhr.getAllResponseHeaders(), '');
+  assert.equal(harness.calls.xhr.length, 0);
+});
+
+test('XHR timeout rule fires timeout after xhr.timeout and hangs without it', async () => {
+  const harness = createHarness([{ ...rule, action: 'timeout' }]);
+  const timed = sendXhr(harness, request => { request.timeout = 20; });
+  await timed.done;
+  assert.deepEqual(timed.events, ['loadstart', 'state4', 'timeout', 'loadend']);
+  assert.equal(timed.xhr.status, 0);
+  const hanging = sendXhr(harness);
+  await sleep(30);
+  assert.deepEqual(hanging.events, []);
+  hanging.xhr.abort();
+  assert.deepEqual(hanging.events, ['state4', 'abort', 'loadend']);
+  assert.equal(harness.calls.xhr.length, 0);
+});
+
+test('XHR timeout shorter than the mock delay wins; abort cancels a delayed mock', async () => {
+  const harness = createHarness([{ ...rule, delay: 60 }]);
+  const timed = sendXhr(harness, request => { request.timeout = 15; });
+  await timed.done;
+  assert.deepEqual(timed.events, ['loadstart', 'state4', 'timeout', 'loadend']);
+  const aborted = sendXhr(harness);
+  await sleep(5);
+  aborted.xhr.abort();
+  await sleep(80);
+  assert.deepEqual(aborted.events, ['state4', 'abort', 'loadend']);
+});
+
+test('synchronous XHR throws NetworkError for network error rules', () => {
+  const harness = createHarness([{ ...rule, action: 'network-error' }]);
+  const xhr = new harness.XHR();
+  xhr.open('GET', '/api', false);
+  assert.throws(() => xhr.send(), { name: 'NetworkError' });
+  assert.equal(xhr.readyState, 4);
+  assert.equal(xhr.status, 0);
+});
+
+test('invalid rules from the page channel are ignored', async () => {
+  const harness = createHarness([{ ...rule, action: 'redirect' }, { ...rule, status: 700 }, { ...rule, responseBody: '{bad' }]);
+  assert.equal(await (await harness.window.fetch(rule.url)).text(), 'native');
+});

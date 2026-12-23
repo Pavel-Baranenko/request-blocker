@@ -7,7 +7,18 @@ function enqueue(operation) {
   return result;
 }
 
-function validateRule(rule) {
+const ACTIONS = new Set(['block', 'mock', 'network-error', 'timeout']);
+const MAX_DELAY = 60000;
+
+// Старые правила хранили флаг replaceResponse вместо режима action.
+function migrateRule(rule) {
+  if (!rule || typeof rule !== 'object' || rule.action !== undefined) return rule;
+  const { replaceResponse, ...rest } = rule;
+  return { ...rest, action: replaceResponse === true ? 'mock' : 'block' };
+}
+
+function validateRule(input) {
+  const rule = migrateRule(input);
   if (!rule || typeof rule.id !== 'string' || !rule.id ||
       typeof rule.name !== 'string' || !rule.name.trim() ||
       typeof rule.url !== 'string' || !METHODS.has(rule.method) ||
@@ -19,12 +30,18 @@ function validateRule(rule) {
     throw new Error('Only HTTP and HTTPS URLs are supported.');
   }
   url.hash = '';
-  const replaceResponse = rule.replaceResponse ?? false;
+  if (!ACTIONS.has(rule.action)) throw new Error('Invalid rule action.');
+  const status = rule.status ?? 200;
+  const delay = rule.delay ?? 0;
   const responseBody = rule.responseBody ?? '';
-  if (typeof replaceResponse !== 'boolean' || typeof responseBody !== 'string') {
-    throw new Error('Invalid response settings.');
+  if (!Number.isInteger(status) || status < 200 || status > 599) {
+    throw new Error('Status must be an integer from 200 to 599.');
   }
-  if (replaceResponse) {
+  if (!Number.isInteger(delay) || delay < 0 || delay > MAX_DELAY) {
+    throw new Error(`Delay must be an integer from 0 to ${MAX_DELAY} ms.`);
+  }
+  if (typeof responseBody !== 'string') throw new Error('Invalid response settings.');
+  if (rule.action === 'mock') {
     try {
       JSON.parse(responseBody);
     } catch {
@@ -33,18 +50,20 @@ function validateRule(rule) {
   }
   return {
     id: rule.id, name: rule.name.trim(), url: url.href, method: rule.method,
-    active: rule.active, replaceResponse, responseBody
+    active: rule.active, action: rule.action, status, delay, responseBody
   };
 }
 
 async function getRules() {
   const stored = await chrome.storage.local.get({ rules: [] });
-  return stored.rules;
+  return stored.rules.map(migrateRule);
 }
 
+// Правила, которые выполняет interceptor.js в странице: всё, кроме блокировки.
 function getReplacementRules(rules) {
-  return rules.filter(rule => rule.active && rule.replaceResponse).map(rule => ({
-    url: rule.url, method: rule.method, responseBody: rule.responseBody
+  return rules.filter(rule => rule.active && rule.action !== 'block').map(rule => ({
+    url: rule.url, method: rule.method, action: rule.action,
+    status: rule.status ?? 200, delay: rule.delay ?? 0, responseBody: rule.responseBody ?? ''
   }));
 }
 
@@ -53,7 +72,7 @@ async function applyRules(rules) {
   const tabId = tabs[0]?.id;
   const addRules = [];
   if (Number.isInteger(tabId) && tabId >= 0) {
-    for (const rule of rules.filter(rule => rule.active && !rule.replaceResponse)) {
+    for (const rule of rules.filter(rule => rule.active && rule.action === 'block')) {
       const regexFilter = '^' + rule.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
       const support = await chrome.declarativeNetRequest.isRegexSupported({
         regex: regexFilter,
